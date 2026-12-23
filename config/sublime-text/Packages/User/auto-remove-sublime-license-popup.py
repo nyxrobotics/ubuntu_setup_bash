@@ -1,14 +1,13 @@
 # -*- coding: utf-8 -*-
 """Automatically close Sublime Text's unregistered / license reminder popup.
 
-Sublime Text 4 (Build 4xxx) shows a GTK modal dialog from the main
-sublime_text process when saving a file in an unregistered install.
+Sublime Text 4 shows a GTK modal dialog from the main sublime_text process
+when saving a file in an unregistered install (titleless, type DIALOG).
 This plugin polls for extra top-level windows owned by Sublime Text and
-closes any that are not a normal editor window (identified by the
-" - Sublime Text" title suffix). It also closes the legacy ST3 popup.
+closes titleless ones (normal editor windows end with " - Sublime Text").
 
-Works on both Python 2.6 (ST2) and Python 3 (ST3/ST4) plugin hosts.
-Requires `wmctrl` (installed by modules/core/sublimetext.sh).
+Uses xdotool; requires Sublime Text to run on X11/XWayland (GDK_BACKEND=x11),
+installed by modules/core/sublimetext.sh.
 """
 
 from __future__ import print_function
@@ -22,7 +21,7 @@ import sublime
 import sublime_plugin
 
 MAIN_TITLE_MARKER = " - Sublime Text"
-POLL_INTERVAL = 1.0
+POLL_INTERVAL = 0.5
 MIN_WINDOW_SIZE = 50
 
 
@@ -35,18 +34,11 @@ def _decode(data):
 def _run(args):
     """Run a command and return stdout as text, or '' on failure."""
     try:
-        if sys.version_info[0] >= 3:
-            proc = subprocess.Popen(
-                args,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
-        else:
-            proc = subprocess.Popen(
-                args,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
+        proc = subprocess.Popen(
+            args,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
         out, _err = proc.communicate()
         return _decode(out or "")
     except Exception:
@@ -62,37 +54,49 @@ def _sublime_pids():
     return pids
 
 
+def _window_size(wid):
+    geom = _run(["xdotool", "getwindowgeometry", "--shell", wid])
+    width = height = 0
+    for line in geom.splitlines():
+        if line.startswith("WIDTH="):
+            try:
+                width = int(line.split("=", 1)[1])
+            except ValueError:
+                pass
+        elif line.startswith("HEIGHT="):
+            try:
+                height = int(line.split("=", 1)[1])
+            except ValueError:
+                pass
+    return width, height
+
+
 def _close_extra_windows():
     pids = _sublime_pids()
     if not pids:
         return
-    out = _run(["wmctrl", "-lpG"])
-    if not out:
-        return
-    for line in out.splitlines():
-        # wmctrl -lpG format:
-        # <id> <desktop> <pid> <x> <y> <w> <h> <host> [title...]
-        # The license popup has an empty title, so the title field may be absent.
-        parts = line.split(None, 8)
-        if len(parts) < 8:
+    for pid in pids:
+        out = _run(["xdotool", "search", "--pid", pid])
+        if not out:
             continue
-        wid, _desktop, pid = parts[0], parts[1], parts[2]
-        if pid not in pids:
-            continue
-        try:
-            width = int(parts[5])
-            height = int(parts[6])
-        except ValueError:
-            continue
-        # Skip Sublime's tiny hidden/splash helper windows.
-        if width < MIN_WINDOW_SIZE or height < MIN_WINDOW_SIZE:
-            continue
-        title = parts[8].strip() if len(parts) > 8 else ""
-        # Normal editor windows always end with " - Sublime Text..."
-        if MAIN_TITLE_MARKER in title:
-            continue
-        # Extra window owned by Sublime (license reminder / popup dialog).
-        _run(["wmctrl", "-i", "-c", wid])
+        for wid in out.split():
+            title = _run(["xdotool", "getwindowname", wid]).strip()
+            # Normal editor windows contain " - Sublime Text"; the license
+            # reminder dialog has no title. Leave other dialogs (e.g. Save
+            # File, Enter License) alone.
+            if title:
+                continue
+            width, height = _window_size(wid)
+            # Skip Sublime's tiny hidden helper windows.
+            if width < MIN_WINDOW_SIZE or height < MIN_WINDOW_SIZE:
+                continue
+            # Dismiss with Escape on the focused dialog rather than closing
+            # the window: xdotool windowclose (WM_DELETE) can terminate
+            # Sublime Text, and GTK ignores synthetic --window key events here.
+            _run(["xdotool", "windowfocus", wid])
+            time.sleep(0.05)
+            if _run(["xdotool", "getwindowfocus"]).strip() == wid:
+                _run(["xdotool", "key", "--clearmodifiers", "Escape"])
 
 
 def _poller():

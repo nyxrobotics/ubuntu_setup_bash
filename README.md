@@ -52,7 +52,7 @@ NVIDIA 関連を含まないため、非 GPU 環境や VM でも安全に実行�
 ### 含まれる基本モジュール（`modules/core/`）
 - `ubuntu_tools`: synaptic, aptitude, htop, git, terminator, gnome-tweaks, gparted, guvcview, gimp、apport 無効化、ロック画面無効化、GDM3 自動ログイン
 - `hstr`: コマンド履歴インクリメンタル検索（22.04/24.04 は公式 universe リポジトリを使用）
-- `sublimetext`: Sublime Text（公式 keyring + `signed-by` 形式）
+- `sublimetext`: Sublime Text（公式 keyring + `signed-by` 形式）。`xdotool` でライセンス催促ポップアップを自動閉じるため、X11 (`GDK_BACKEND=x11`) ランチャーと `update_check: false` を設定
 - `japanese_input`: `ibus-mozc` インストール、`Ctrl+Space` 切替、Mozc 起動時のひらがな入力。22.04 では公式 backports 版を使用（[詳細](docs/japanese_input.md)）
 - `keyboard_layout`: 内蔵・USB/KVM キーボードごとに JIS/US を対話で選択。全角半角キーと Ctrl+Space、Xorg/Wayland 共通の設定（[詳細](docs/keyboard_layout.md)）
 - `dark_theme`: Yaru-dark / `prefer-dark` 設定
