@@ -6,7 +6,8 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "${SCRIPT_DIR}/../../lib/common.sh"
 
 install_jammy_mozc_backport() {
-    local archive_url backport_version
+    local archive_url backport_version pkg
+    local packages=()
 
     if ! apt-cache madison ibus-mozc | grep -q 'jammy-backports'; then
         case "${ARCH}" in
@@ -31,11 +32,16 @@ install_jammy_mozc_backport() {
     fi
 
     log_info "Installing official Ubuntu 22.04 backport of Mozc: ${backport_version}"
-    sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y \
-        "ibus-mozc=${backport_version}" \
-        "mozc-server=${backport_version}" \
-        "mozc-data=${backport_version}" \
-        "mozc-utils-gui=${backport_version}"
+    for pkg in ibus-mozc mozc-server mozc-data mozc-utils-gui; do
+        packages+=("${pkg}=${backport_version}")
+    done
+    # Keep an existing Emacs integration in sync with the server version.
+    for pkg in emacs-mozc emacs-mozc-bin; do
+        if dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q '^install ok installed$'; then
+            packages+=("${pkg}=${backport_version}")
+        fi
+    done
+    sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y "${packages[@]}"
 }
 
 set_hiragana_on_launch() {
@@ -107,20 +113,23 @@ EOF
 detect_os
 
 # Install and select IBus/Mozc. This keeps the existing physical keyboard layouts.
-apt_install ibus-mozc emacs-mozc im-config
+apt_install im-config
 run_cmd im-config -n ibus
 
 if [ "${DRY_RUN}" = 1 ]; then
     if [ "${UBUNTU_VERSION}" = '22.04' ]; then
-        printf '[DRY-RUN] install Mozc from official jammy-backports if the installed version lacks active_on_launch\n'
+        printf '[DRY-RUN] install Mozc from official jammy-backports\n'
+    else
+        apt_install ibus-mozc
     fi
     printf '[DRY-RUN] set active_on_launch: True in the existing Mozc IBus config\n'
 else
-    mozc_version=$(dpkg-query -W -f='${Version}' ibus-mozc)
-    if [ "${UBUNTU_VERSION}" = '22.04' ] && ! dpkg --compare-versions "$mozc_version" ge 2.26.4317; then
+    if [ "${UBUNTU_VERSION}" = '22.04' ]; then
         install_jammy_mozc_backport
-        mozc_version=$(dpkg-query -W -f='${Version}' ibus-mozc)
+    else
+        apt_install ibus-mozc
     fi
+    mozc_version=$(dpkg-query -W -f='${Version}' ibus-mozc)
 
     if dpkg --compare-versions "$mozc_version" ge 2.26.4317; then
         set_hiragana_on_launch
