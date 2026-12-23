@@ -22,7 +22,11 @@ import sublime_plugin
 
 MAIN_TITLE_MARKER = " - Sublime Text"
 POLL_INTERVAL = 0.5
+BURST_DURATION = 1.5
+BURST_INTERVAL = 0.02
 MIN_WINDOW_SIZE = 50
+
+_CLOSE_LOCK = threading.Lock()
 
 
 def _decode(data):
@@ -72,6 +76,15 @@ def _window_size(wid):
 
 
 def _close_extra_windows():
+    if not _CLOSE_LOCK.acquire(False):
+        return
+    try:
+        _close_extra_windows_locked()
+    finally:
+        _CLOSE_LOCK.release()
+
+
+def _close_extra_windows_locked():
     pids = _sublime_pids()
     if not pids:
         return
@@ -108,6 +121,17 @@ def _poller():
         time.sleep(POLL_INTERVAL)
 
 
+def _burst_check():
+    """Poll tightly right after a save to catch the popup immediately."""
+    deadline = time.time() + BURST_DURATION
+    while time.time() < deadline:
+        try:
+            _close_extra_windows()
+        except Exception:
+            pass
+        time.sleep(BURST_INTERVAL)
+
+
 def _start_once():
     if getattr(_start_once, "_started", False):
         return
@@ -131,12 +155,25 @@ if int(sublime.version()) < 3000:
     _start_once()
 
 
-class LicensePopupCleaner(sublime_plugin.EventListener):
-    def on_post_save(self, view):
-        _close_extra_windows()
+def _start_burst():
+    if getattr(_start_burst, "_active", False):
+        return
+    _start_burst._active = True
 
+    def run():
+        try:
+            _burst_check()
+        finally:
+            _start_burst._active = False
+
+    t = threading.Thread(target=run)
+    t.daemon = True
+    t.start()
+
+
+class LicensePopupCleaner(sublime_plugin.EventListener):
     def on_post_save_async(self, view):
-        _close_extra_windows()
+        _start_burst()
 
     def on_activated_async(self, view):
         _close_extra_windows()
