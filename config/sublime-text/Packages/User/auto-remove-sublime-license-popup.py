@@ -300,6 +300,7 @@ class _X11(object):
 
     def focus_window(self, wid):
         self.xlib.XSetInputFocus(self.display, wid, REVERT_TO_PARENT, CURRENT_TIME)
+        self.xlib.XSync(self.display, 0)
 
     def send_escape(self):
         """Send an Escape key press/release via XTest (no subprocess)."""
@@ -327,9 +328,10 @@ def _watcher_loop():
     while True:
         try:
             for wid in x.find_dialogs():
-                # Hide it first so it never becomes visible, then dismiss the
-                # GTK dialog with Escape so Sublime's modal loop ends.
-                x.unmap_window(wid)
+                # Focus the dialog first and let the X server process the
+                # focus change before sending Escape, otherwise the key event
+                # is delivered to the editor window and the dialog stays put.
+                x.focus_window(wid)
                 x.send_escape()
         except Exception:
             pass
