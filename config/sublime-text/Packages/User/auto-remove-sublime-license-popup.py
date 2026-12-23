@@ -1,149 +1,348 @@
 # -*- coding: utf-8 -*-
-"""Automatically close Sublime Text's unregistered / license reminder popup.
+"""Automatically dismiss Sublime Text's unregistered license popup.
 
-Sublime Text 4 shows a GTK modal dialog from the main sublime_text process
-when saving a file in an unregistered install (titleless, type DIALOG).
-This plugin polls for extra top-level windows owned by Sublime Text and
-closes titleless ones (normal editor windows end with " - Sublime Text").
+Sublime Text 4 shows a titleless GTK modal dialog (WM_CLASS "sublime_text")
+when saving in an unregistered install. This plugin watches Sublime's X11
+top-level windows via libX11 (ctypes) and sends Escape through XTest as
+soon as the dialog is mapped, so it is dismissed within milliseconds.
 
-Uses xdotool; requires Sublime Text to run on X11/XWayland (GDK_BACKEND=x11),
-installed by modules/core/sublimetext.sh.
+Sublime must run on X11/XWayland (GDK_BACKEND=x11), set up by
+modules/core/sublimetext.sh.
 """
 
-from __future__ import print_function
-
-import subprocess
-import sys
+import ctypes
 import threading
 import time
 
 import sublime
 import sublime_plugin
 
-MAIN_TITLE_MARKER = " - Sublime Text"
-POLL_INTERVAL = 0.5
-BURST_DURATION = 1.5
-BURST_INTERVAL = 0.02
+POLL_INTERVAL = 0.01
 MIN_WINDOW_SIZE = 50
-
-_CLOSE_LOCK = threading.Lock()
-
-
-def _decode(data):
-    if isinstance(data, bytes):
-        return data.decode("utf-8", "replace")
-    return data
+SUBLIME_CLASS = "sublime_text"
+ESCAPE_KEYSYM = 0xFF1B
+REVERT_TO_PARENT = 2
+CURRENT_TIME = 0
 
 
-def _run(args):
-    """Run a command and return stdout as text, or '' on failure."""
-    try:
-        proc = subprocess.Popen(
-            args,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+# ---------------------------------------------------------------------------
+# X11 bindings (minimal subset via libX11 / libXtst)
+# ---------------------------------------------------------------------------
+class _XWindowAttributes(ctypes.Structure):
+    _fields_ = [
+        ("x", ctypes.c_int),
+        ("y", ctypes.c_int),
+        ("width", ctypes.c_int),
+        ("height", ctypes.c_int),
+        ("border_width", ctypes.c_int),
+        ("depth", ctypes.c_int),
+        ("visual", ctypes.c_void_p),
+        ("root", ctypes.c_ulong),
+        ("c_class", ctypes.c_int),
+        ("bit_gravity", ctypes.c_int),
+        ("win_gravity", ctypes.c_int),
+        ("backing_store", ctypes.c_int),
+        ("backing_planes", ctypes.c_ulong),
+        ("backing_pixel", ctypes.c_ulong),
+        ("save_under", ctypes.c_int),
+        ("colormap", ctypes.c_ulong),
+        ("map_installed", ctypes.c_int),
+        ("map_state", ctypes.c_int),
+        ("all_event_masks", ctypes.c_long),
+        ("your_event_mask", ctypes.c_long),
+        ("do_not_propagate_mask", ctypes.c_long),
+        ("override_redirect", ctypes.c_int),
+        ("screen", ctypes.c_void_p),
+    ]
+
+
+class _XClassHint(ctypes.Structure):
+    _fields_ = [("res_name", ctypes.c_void_p), ("res_class", ctypes.c_void_p)]
+
+
+IS_VIEWABLE = 2  # IsViewable from X.h
+
+# Xlib calls the process-wide error handler (and exits by default) when a
+# window disappears between XQueryTree and a property query. Ignore those
+# races so the watcher thread survives.
+_XErrorHandler = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+
+
+def _ignore_x_error(_display, _event):
+    return 0
+
+
+_IGNORE_X_ERROR = _XErrorHandler(_ignore_x_error)
+
+
+class _X11(object):
+    def __init__(self):
+        self.xlib = None
+        self.xtst = None
+        self.display = None
+        self.root = None
+        self.net_wm_name = 0
+        self.utf8_string = 0
+        self.escape_keycode = 0
+        self._load()
+
+    def _load(self):
+        try:
+            xlib = ctypes.CDLL("libX11.so.6")
+            xlib.XOpenDisplay.argtypes = [ctypes.c_char_p]
+            xlib.XOpenDisplay.restype = ctypes.c_void_p
+            xlib.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+            xlib.XDefaultRootWindow.restype = ctypes.c_ulong
+            xlib.XQueryTree.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_ulong,
+                ctypes.POINTER(ctypes.c_ulong),
+                ctypes.POINTER(ctypes.c_ulong),
+                ctypes.POINTER(ctypes.POINTER(ctypes.c_ulong)),
+                ctypes.POINTER(ctypes.c_uint),
+            ]
+            xlib.XQueryTree.restype = ctypes.c_int
+            xlib.XGetWindowAttributes.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_ulong,
+                ctypes.POINTER(_XWindowAttributes),
+            ]
+            xlib.XGetWindowAttributes.restype = ctypes.c_int
+            xlib.XGetClassHint.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_ulong,
+                ctypes.POINTER(_XClassHint),
+            ]
+            xlib.XGetClassHint.restype = ctypes.c_int
+            xlib.XFetchName.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_ulong,
+                ctypes.POINTER(ctypes.c_void_p),
+            ]
+            xlib.XFetchName.restype = ctypes.c_int
+            xlib.XInternAtom.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_char_p,
+                ctypes.c_int,
+            ]
+            xlib.XInternAtom.restype = ctypes.c_ulong
+            xlib.XGetWindowProperty.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_ulong,
+                ctypes.c_ulong,
+                ctypes.c_long,
+                ctypes.c_long,
+                ctypes.c_int,
+                ctypes.c_ulong,
+                ctypes.POINTER(ctypes.c_ulong),
+                ctypes.POINTER(ctypes.c_int),
+                ctypes.POINTER(ctypes.c_ulong),
+                ctypes.POINTER(ctypes.c_ulong),
+                ctypes.POINTER(ctypes.c_void_p),
+            ]
+            xlib.XGetWindowProperty.restype = ctypes.c_int
+            xlib.XFree.argtypes = [ctypes.c_void_p]
+            xlib.XFree.restype = ctypes.c_int
+            xlib.XFlush.argtypes = [ctypes.c_void_p]
+            xlib.XFlush.restype = ctypes.c_int
+            xlib.XUnmapWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+            xlib.XUnmapWindow.restype = ctypes.c_int
+            xlib.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+            xlib.XKeysymToKeycode.restype = ctypes.c_ubyte
+            xlib.XSetInputFocus.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_ulong,
+                ctypes.c_int,
+                ctypes.c_ulong,
+            ]
+            xlib.XSetInputFocus.restype = ctypes.c_int
+            xlib.XGetInputFocus.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_ulong),
+                ctypes.POINTER(ctypes.c_int),
+            ]
+            xlib.XGetInputFocus.restype = ctypes.c_int
+            xlib.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            xlib.XSync.restype = ctypes.c_int
+            xlib.XSetErrorHandler.argtypes = [_XErrorHandler]
+            xlib.XSetErrorHandler.restype = ctypes.c_void_p
+            xlib.XSetErrorHandler(_IGNORE_X_ERROR)
+            self.xlib = xlib
+        except Exception:
+            self.xlib = None
+            return
+
+        try:
+            xtst = ctypes.CDLL("libXtst.so.6")
+            xtst.XTestFakeKeyEvent.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_uint,
+                ctypes.c_int,
+                ctypes.c_ulong,
+            ]
+            xtst.XTestFakeKeyEvent.restype = ctypes.c_int
+            self.xtst = xtst
+        except Exception:
+            self.xtst = None
+
+    def ensure_display(self):
+        if self.xlib is None:
+            return False
+        if self.display:
+            return True
+        dpy = self.xlib.XOpenDisplay(None)
+        if not dpy:
+            return False
+        self.display = dpy
+        self.root = self.xlib.XDefaultRootWindow(dpy)
+        self.net_wm_name = self.xlib.XInternAtom(dpy, b"_NET_WM_NAME", 0)
+        self.utf8_string = self.xlib.XInternAtom(dpy, b"UTF8_STRING", 0)
+        self.escape_keycode = self.xlib.XKeysymToKeycode(dpy, ESCAPE_KEYSYM)
+        return True
+
+    def _is_sublime(self, wid):
+        hint = _XClassHint()
+        if not self.xlib.XGetClassHint(self.display, wid, ctypes.byref(hint)):
+            return False
+        matched = False
+        for ptr in (hint.res_name, hint.res_class):
+            if ptr:
+                if ctypes.string_at(ptr).decode("utf-8", "replace").lower() == SUBLIME_CLASS:
+                    matched = True
+        # XGetClassHint allocates both strings; free them via XFree.
+        if hint.res_name:
+            self.xlib.XFree(hint.res_name)
+        if hint.res_class:
+            self.xlib.XFree(hint.res_class)
+        return matched
+
+    def _has_title(self, wid):
+        name = ctypes.c_void_p()
+        if self.xlib.XFetchName(self.display, wid, ctypes.byref(name)):
+            has = bool(name.value and ctypes.string_at(name.value))
+            if name.value:
+                self.xlib.XFree(name.value)
+            if has:
+                return True
+        # Many GTK/UTF-8 clients set only _NET_WM_NAME.
+        actual_type = ctypes.c_ulong()
+        actual_format = ctypes.c_int()
+        nitems = ctypes.c_ulong()
+        bytes_after = ctypes.c_ulong()
+        prop = ctypes.c_void_p()
+        status = self.xlib.XGetWindowProperty(
+            self.display,
+            wid,
+            self.net_wm_name,
+            0,
+            1024,
+            0,
+            self.utf8_string,
+            ctypes.byref(actual_type),
+            ctypes.byref(actual_format),
+            ctypes.byref(nitems),
+            ctypes.byref(bytes_after),
+            ctypes.byref(prop),
         )
-        out, _err = proc.communicate()
-        return _decode(out or "")
-    except Exception:
-        return ""
+        if status == 0 and prop.value:
+            has = bool(nitems.value and ctypes.string_at(prop.value))
+            self.xlib.XFree(prop.value)
+            return has
+        return False
 
-
-def _sublime_pids():
-    pids = set()
-    out = _run(["pgrep", "-x", "sublime_text"])
-    for token in out.split():
-        if token.isdigit():
-            pids.add(token)
-    return pids
-
-
-def _window_size(wid):
-    geom = _run(["xdotool", "getwindowgeometry", "--shell", wid])
-    width = height = 0
-    for line in geom.splitlines():
-        if line.startswith("WIDTH="):
+    def find_dialogs(self):
+        """Return X window ids of titleless, visible Sublime dialogs."""
+        found = []
+        if not self.ensure_display():
+            return found
+        try:
+            root_ret = ctypes.c_ulong()
+            parent_ret = ctypes.c_ulong()
+            children = ctypes.POINTER(ctypes.c_ulong)()
+            nchildren = ctypes.c_uint()
+            if not self.xlib.XQueryTree(
+                self.display,
+                self.root,
+                ctypes.byref(root_ret),
+                ctypes.byref(parent_ret),
+                ctypes.byref(children),
+                ctypes.byref(nchildren),
+            ):
+                return found
             try:
-                width = int(line.split("=", 1)[1])
-            except ValueError:
-                pass
-        elif line.startswith("HEIGHT="):
-            try:
-                height = int(line.split("=", 1)[1])
-            except ValueError:
-                pass
-    return width, height
+                for i in range(nchildren.value):
+                    wid = children[i]
+                    attrs = _XWindowAttributes()
+                    if not self.xlib.XGetWindowAttributes(
+                        self.display, wid, ctypes.byref(attrs)
+                    ):
+                        continue
+                    if attrs.map_state != IS_VIEWABLE:
+                        continue
+                    if attrs.width < MIN_WINDOW_SIZE or attrs.height < MIN_WINDOW_SIZE:
+                        continue
+                    if not self._is_sublime(wid):
+                        continue
+                    if self._has_title(wid):
+                        continue
+                    found.append(wid)
+            finally:
+                if children:
+                    self.xlib.XFree(ctypes.cast(children, ctypes.c_void_p))
+        except Exception:
+            found = []
+        return found
+
+    def unmap_window(self, wid):
+        """Hide the dialog immediately (before GTK paints it)."""
+        self.xlib.XUnmapWindow(self.display, wid)
+        self.xlib.XSync(self.display, 0)
+
+    def focus_window(self, wid):
+        self.xlib.XSetInputFocus(self.display, wid, REVERT_TO_PARENT, CURRENT_TIME)
+
+    def send_escape(self):
+        """Send an Escape key press/release via XTest (no subprocess)."""
+        if self.xtst is None:
+            return False
+        if not self.escape_keycode:
+            self.escape_keycode = self.xlib.XKeysymToKeycode(
+                self.display, ESCAPE_KEYSYM
+            )
+        if not self.escape_keycode:
+            return False
+        self.xtst.XTestFakeKeyEvent(self.display, self.escape_keycode, 1, 0)
+        self.xlib.XSync(self.display, 0)
+        time.sleep(0.015)
+        self.xtst.XTestFakeKeyEvent(self.display, self.escape_keycode, 0, 0)
+        self.xlib.XSync(self.display, 0)
+        return True
 
 
-def _close_extra_windows():
-    if not _CLOSE_LOCK.acquire(False):
-        return
-    try:
-        _close_extra_windows_locked()
-    finally:
-        _CLOSE_LOCK.release()
-
-
-def _close_extra_windows_locked():
-    pids = _sublime_pids()
-    if not pids:
-        return
-    for pid in pids:
-        out = _run(["xdotool", "search", "--pid", pid])
-        if not out:
-            continue
-        for wid in out.split():
-            title = _run(["xdotool", "getwindowname", wid]).strip()
-            # Normal editor windows contain " - Sublime Text"; the license
-            # reminder dialog has no title. Leave other dialogs (e.g. Save
-            # File, Enter License) alone.
-            if title:
-                continue
-            width, height = _window_size(wid)
-            # Skip Sublime's tiny hidden helper windows.
-            if width < MIN_WINDOW_SIZE or height < MIN_WINDOW_SIZE:
-                continue
-            # Dismiss with Escape on the focused dialog rather than closing
-            # the window: xdotool windowclose (WM_DELETE) can terminate
-            # Sublime Text, and GTK ignores synthetic --window key events here.
-            _run(["xdotool", "windowfocus", wid])
-            time.sleep(0.05)
-            if _run(["xdotool", "getwindowfocus"]).strip() == wid:
-                _run(["xdotool", "key", "--clearmodifiers", "Escape"])
-
-
-def _poller():
+# ---------------------------------------------------------------------------
+# Watcher thread
+# ---------------------------------------------------------------------------
+def _watcher_loop():
+    x = _X11()
     while True:
         try:
-            _close_extra_windows()
+            for wid in x.find_dialogs():
+                # Hide it first so it never becomes visible, then dismiss the
+                # GTK dialog with Escape so Sublime's modal loop ends.
+                x.unmap_window(wid)
+                x.send_escape()
         except Exception:
             pass
         time.sleep(POLL_INTERVAL)
-
-
-def _burst_check():
-    """Poll tightly right after a save to catch the popup immediately."""
-    deadline = time.time() + BURST_DURATION
-    while time.time() < deadline:
-        try:
-            _close_extra_windows()
-        except Exception:
-            pass
-        time.sleep(BURST_INTERVAL)
 
 
 def _start_once():
     if getattr(_start_once, "_started", False):
         return
     _start_once._started = True
-    daemon = threading.Thread(target=_poller)
-    if hasattr(daemon, "daemon"):
-        daemon.daemon = True
-    try:
-        daemon.daemon = True
-    except Exception:
-        pass
-    daemon.start()
+    t = threading.Thread(target=_watcher_loop)
+    t.daemon = True
+    t.start()
 
 
 def plugin_loaded():
@@ -151,29 +350,8 @@ def plugin_loaded():
 
 
 if int(sublime.version()) < 3000:
-    # ST2 has no plugin_loaded(); start immediately.
     _start_once()
 
 
-def _start_burst():
-    if getattr(_start_burst, "_active", False):
-        return
-    _start_burst._active = True
-
-    def run():
-        try:
-            _burst_check()
-        finally:
-            _start_burst._active = False
-
-    t = threading.Thread(target=run)
-    t.daemon = True
-    t.start()
-
-
 class LicensePopupCleaner(sublime_plugin.EventListener):
-    def on_post_save_async(self, view):
-        _start_burst()
-
-    def on_activated_async(self, view):
-        _close_extra_windows()
+    pass
