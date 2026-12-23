@@ -19,11 +19,11 @@ else
 fi
 
 apt_update_force
-# xdotool is required by the license-popup cleanup plugin.
-apt_install sublime-text xdotool
+# libX11 / libXtst are used directly by the license-popup cleanup plugin.
+apt_install sublime-text libx11-6 libxtst6
 
-# Force Sublime Text to run on X11/XWayland so xdotool can see and close
-# the license popup. Native Wayland windows are invisible to xdotool.
+# Force Sublime Text to run on X11/XWayland so the plugin can watch its
+# windows (native Wayland windows are invisible to X11).
 install_sublime_x11_launchers() {
     run_cmd mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications"
 
