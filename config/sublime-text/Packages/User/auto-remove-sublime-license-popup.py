@@ -1,75 +1,138 @@
-#! /usr/bin/env python2
 # -*- coding: utf-8 -*-
-# forked from egel/auto-remove-sublime-license-popup
-# https://gist.github.com/egel/b7beba6f962110596660
-# Reference URLs below
-# https://gist.github.com/ruped24/a0fd0272a8ef56441cafb44c753310e0
-# https://gist.github.com/SavageCore/2ef63039c95779ae8081
+"""Automatically close Sublime Text's unregistered / license reminder popup.
 
-from commands import getoutput as cl
-from threading import Event, Thread
+Sublime Text 4 (Build 4xxx) shows a GTK modal dialog from the main
+sublime_text process when saving a file in an unregistered install.
+This plugin polls for extra top-level windows owned by Sublime Text and
+closes any that are not a normal editor window (identified by the
+" - Sublime Text" title suffix). It also closes the legacy ST3 popup.
 
-from sublime_plugin import EventListener
+Works on both Python 2.6 (ST2) and Python 3 (ST3/ST4) plugin hosts.
+Requires `wmctrl` (installed by modules/core/sublimetext.sh).
+"""
 
-sublimeMainWindowTitle = " - Sublime Text"
+from __future__ import print_function
 
+import subprocess
+import sys
+import threading
+import time
 
-class LicenseWindowKiller(EventListener):
-    def seek_n_close(self):
-        sublimePid = int(
-            cl(
-                """wmctrl -lp \
-                | grep "%s" \
-                | awk '{print $3}'""" % 'Sublime Text'
-            ).decode()
-        )
-        if sublimePid:
-            sublimeMainWindowId = cl(
-                """wmctrl -lp \
-                | grep "%s" \
-                | awk '{print $1}'""" % 'Sublime Text'
-            ).decode()
-            sublimeSecondWindowId = cl(
-                """wmctrl -lp \
-                | grep %s \
-                | awk '{ids[$1]++}{for (id in ids){if (id != "%s"){printf id}}}'"""
-                % (sublimePid, sublimeMainWindowId)
-            ).decode()
-            if sublimeSecondWindowId:
-                sublimeSecondWindowTitle = cl(
-                    """wmctrl -lp \
-                    | grep %s \
-                    | awk '{print $5}'""" % sublimeSecondWindowId
-                ).decode()
-                if not sublimeSecondWindowTitle:
-                    cl("wmctrl -i -c %s" % sublimeSecondWindowId)
-                    self._remove_popup.set()
-        self._remove_popup.is_set()
+import sublime
+import sublime_plugin
+
+MAIN_TITLE_MARKER = " - Sublime Text"
+POLL_INTERVAL = 1.0
+MIN_WINDOW_SIZE = 50
 
 
-class ListenerLoop(LicenseWindowKiller, Thread):
-    def __init__(self):
-        super(Thread, self).__init__()
-        super(self.__class__, self).__init__()
-        self._remove_popup = Event()
-        self.remove_popup = Thread(target=self.on_pre_save_async)
-        self.start()
+def _decode(data):
+    if isinstance(data, bytes):
+        return data.decode("utf-8", "replace")
+    return data
 
-    def on_pre_save_async(self):
+
+def _run(args):
+    """Run a command and return stdout as text, or '' on failure."""
+    try:
+        if sys.version_info[0] >= 3:
+            proc = subprocess.Popen(
+                args,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+        else:
+            proc = subprocess.Popen(
+                args,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+        out, _err = proc.communicate()
+        return _decode(out or "")
+    except Exception:
+        return ""
+
+
+def _sublime_pids():
+    pids = set()
+    out = _run(["pgrep", "-x", "sublime_text"])
+    for token in out.split():
+        if token.isdigit():
+            pids.add(token)
+    return pids
+
+
+def _close_extra_windows():
+    pids = _sublime_pids()
+    if not pids:
+        return
+    out = _run(["wmctrl", "-lpG"])
+    if not out:
+        return
+    for line in out.splitlines():
+        # wmctrl -lpG format:
+        # <id> <desktop> <pid> <x> <y> <w> <h> <host> [title...]
+        # The license popup has an empty title, so the title field may be absent.
+        parts = line.split(None, 8)
+        if len(parts) < 8:
+            continue
+        wid, _desktop, pid = parts[0], parts[1], parts[2]
+        if pid not in pids:
+            continue
         try:
-            counter = 600
-            while not self._remove_popup.is_set():
-                self._remove_popup.wait(.01)
-                counter -= 1
-                if counter < 0:
-                    seek = self._remove_popup.set()
-                seek = self.seek_n_close()
+            width = int(parts[5])
+            height = int(parts[6])
         except ValueError:
+            continue
+        # Skip Sublime's tiny hidden/splash helper windows.
+        if width < MIN_WINDOW_SIZE or height < MIN_WINDOW_SIZE:
+            continue
+        title = parts[8].strip() if len(parts) > 8 else ""
+        # Normal editor windows always end with " - Sublime Text..."
+        if MAIN_TITLE_MARKER in title:
+            continue
+        # Extra window owned by Sublime (license reminder / popup dialog).
+        _run(["wmctrl", "-i", "-c", wid])
+
+
+def _poller():
+    while True:
+        try:
+            _close_extra_windows()
+        except Exception:
             pass
-
-    def run(self):
-        self.remove_popup.start()
+        time.sleep(POLL_INTERVAL)
 
 
-if __name__ == "__main__":
-    ListenerLoop()
+def _start_once():
+    if getattr(_start_once, "_started", False):
+        return
+    _start_once._started = True
+    daemon = threading.Thread(target=_poller)
+    if hasattr(daemon, "daemon"):
+        daemon.daemon = True
+    try:
+        daemon.daemon = True
+    except Exception:
+        pass
+    daemon.start()
+
+
+def plugin_loaded():
+    _start_once()
+
+
+if int(sublime.version()) < 3000:
+    # ST2 has no plugin_loaded(); start immediately.
+    _start_once()
+
+
+class LicensePopupCleaner(sublime_plugin.EventListener):
+    def on_post_save(self, view):
+        _close_extra_windows()
+
+    def on_post_save_async(self, view):
+        _close_extra_windows()
+
+    def on_activated_async(self, view):
+        _close_extra_windows()

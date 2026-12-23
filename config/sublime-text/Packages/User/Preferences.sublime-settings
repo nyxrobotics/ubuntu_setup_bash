@@ -1,0 +1,4 @@
+{
+    // Disable update checks / update notifications.
+    "update_check": false
+}

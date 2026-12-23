@@ -19,10 +19,16 @@ else
 fi
 
 apt_update_force
-apt_install sublime-text
+# wmctrl is required by the license-popup cleanup plugin.
+apt_install sublime-text wmctrl
 
-# Copy Sublime Text 3 config (popup block)
-if [ -d "${CONFIG_DIR}/sublime-text-3" ]; then
+# Copy Sublime Text config (popup block / update check disable).
+# Sublime Text 4 uses ~/.config/sublime-text; ST3 used ~/.config/sublime-text-3.
+if [ -d "${CONFIG_DIR}/sublime-text" ]; then
     run_cmd mkdir -p "$HOME/.config"
-    run_cmd cp -r "${CONFIG_DIR}/sublime-text-3" "$HOME/.config/"
+    run_cmd cp -r "${CONFIG_DIR}/sublime-text" "$HOME/.config/"
+    # Migrate users upgrading from ST3 layout.
+    if [ -d "$HOME/.config/sublime-text-3" ] && [ "$HOME/.config/sublime-text-3" != "$HOME/.config/sublime-text" ]; then
+        run_cmd cp -rn "$HOME/.config/sublime-text-3/." "$HOME/.config/sublime-text/" || true
+    fi
 fi
