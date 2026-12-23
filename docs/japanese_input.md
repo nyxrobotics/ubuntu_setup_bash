@@ -5,6 +5,8 @@ Mozc が起動したときの入力モードをひらがなに設定します。
 Mozc を追加して Ctrl+Space で切り替えられるようにします。既存のキーボード配列は
 変更しません。
 
+Ctrl+SpaceはGNOME側だけに登録し、IBus側の重複した登録を外します。
+
 Ubuntu 22.04 の標準 Mozc（2.26.4220）は `active_on_launch` に未対応です。
 このモジュールは必要な場合に公式の `jammy-backports` を有効にして新しい
 Mozc を導入し、ユーザーの `ibus_config.textproto` に

@@ -145,7 +145,11 @@ else
     log_warn 'No GUI session; skipping GNOME input-sources setup.'
 fi
 
-gsettings_set org.gnome.desktop.wm.keybindings switch-input-source "['<Control>space']"
+if [ "${DRY_RUN}" = 1 ]; then
+    printf '[DRY-RUN] let GNOME handle Ctrl+Space and remove the duplicate IBus shortcut\n'
+elif has_gui_session; then
+    python3 "${REPO_ROOT}/lib/configure_ibus_shortcuts.py"
+fi
 
 # Remove the older property watcher, which can destabilize IBus.
 old_autostart="$HOME/.config/autostart/mozc-hiragana.desktop"
