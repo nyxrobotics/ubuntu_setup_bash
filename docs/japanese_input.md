@@ -22,5 +22,14 @@ IBus が動作中なら設定後に再起動します。動作中でなければ
 再ログインしてください。英語入力から Ctrl+Space で Mozc に切り替え、`a` を押して
 `あ` になることを確認できます。
 
+## Sublime Text のインライン変換表示
+
+Sublime Text は GTK の変換中ポップアップを無効化して起動するため、そのままでは
+変換中の文字がカーソル位置に表示されません。`sublimetext` モジュールが LD_PRELOAD
+ヘルパー (`config/sublime-text/sublime-ime.c`) と Sublime プラグイン
+(`sublime-ime-preedit.py`) を導入し、IBus/Mozc の変換中テキストをカーソル位置に
+インライン表示します。ランチャー (`~/.local/bin/subl`, `sublime_text`) とデスクトップ
+エントリは `GDK_BACKEND=x11` と `LD_PRELOAD` を設定して起動します。
+
 参考: [Mozc の設定方法](https://github.com/google/mozc/blob/master/docs/configurations.md#activate-mozc-on-launch)、
 [Ubuntu 22.04 backports の Mozc](https://packages.ubuntu.com/jammy-backports/ibus-mozc)。
