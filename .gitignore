@@ -1,0 +1,5 @@
+*.deb
+description-pak
+backup-*.tgz
+*~
+.DS_Store
