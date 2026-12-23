@@ -39,8 +39,8 @@ NVIDIA 関連を含まないため、非 GPU 環境や VM でも安全に実行�
 # 一部モジュールをスキップして実行
 ./ubuntu_setup.sh --skip consolas,ricty
 
-# 指定したモジュールのみ実行
-./ubuntu_setup.sh --only ubuntu_tools,japanese_input,dark_theme
+# キーボードごとの配列を対話で設定（日本語入力も設定）
+./ubuntu_setup.sh --only keyboard_layout
 
 # オプションアプリもまとめてインストール
 ./ubuntu_setup.sh --with-apps vscode,smartgit,openssh,docker
@@ -51,6 +51,7 @@ NVIDIA 関連を含まないため、非 GPU 環境や VM でも安全に実行�
 - `hstr`: コマンド履歴インクリメンタル検索（22.04/24.04 は公式 universe リポジトリを使用）
 - `sublimetext`: Sublime Text（公式 keyring + `signed-by` 形式）
 - `japanese_input`: `ibus-mozc` インストール、`Ctrl+Space` 切替、Mozc 起動時のひらがな入力。22.04 では公式 backports 版を使用（[詳細](docs/japanese_input.md)）
+- `keyboard_layout`: 内蔵・USB/KVM キーボードごとに JIS/US を対話で選択。全角半角キーと Ctrl+Space、Xorg/Wayland 共通の設定（[詳細](docs/keyboard_layout.md)）
 - `dark_theme`: Yaru-dark / `prefer-dark` 設定
 - `disable_update` / `popup_block`: 自動更新・通知ポップアップ抑止（両モジュールの競合を解消済み）
 - `hide_ubuntu_pro`: APT の Ubuntu Pro / ESM 広告メッセージを非表示化
@@ -60,25 +61,41 @@ NVIDIA 関連を含まないため、非 GPU 環境や VM でも安全に実行�
 
 ## 2. NVIDIA / CUDA セットアップ（`nvidia_setup.sh`）
 
-OS バージョン（`ubuntu2204` / `ubuntu2404` / `ubuntu2004`）とアーキテクチャ（`amd64` / `arm64` Jetson）を自動判定します。
+OS バージョン（`ubuntu2204` / `ubuntu2404` / `ubuntu2004`）、アーキテクチャ（`amd64` / `arm64` Jetson）、**GPU 世代（Blackwell / Ada / Ampere / Turing / Volta / Pascal / Maxwell / Kepler）およびハイブリッド GPU（Optimus）構成**を自動判定します。
+
+- **世代依存の自動切り替え**:
+  - **Blackwell (RTX 50) / Hopper**: `-open` カーネルモジュール必須・CUDA 12.8 以上を自動選択（非互換な指定はガード）
+  - **Ada (RTX 40) / Ampere (RTX 30) / Turing (RTX 20, GTX 16)**: `-open` カーネルモジュールを自動選択
+  - **Volta / Pascal (GTX 10) / Maxwell (GTX 9, 750)**: GSP 非搭載のため `-open` 不可 → プロプライエタリ版 `nvidia-driver-580` を自動選択
+  - **Kepler (GTX 600/700)**: レガシー `nvidia-driver-470` + CUDA 11.8 を自動選択
+  - **ハイブリッド GPU（Intel/AMD iGPU + NVIDIA dGPU）**: `nvidia-prime` 導入 + `prime-select nvidia` を自動適用
+- **Ubuntu 22.04 再現性ピン留め（[config/nvidia/ubuntu2204.env](config/nvidia/ubuntu2204.env)）**:
+  - 検証済み環境（RTX 5090 Laptop GPU / Ubuntu 22.04.5 LTS）と同一の Ubuntu 公式ドライババージョン（`580.196.07-0ubuntu0.22.04.1`、`nvidia-prime=0.8.17.1`、`nvidia-settings=510.47.03-0ubuntu1.22.04.1`、`:i386` ライブラリ含む）を全パッケージ固定で再現し、`apt-mark hold` で保護します。
+  - CUDA Toolkit（`12.8.1-1`）は `cuda-drivers` を含めずに追加導入するため、Ubuntu 公式ドライバと競合しません。
 
 ```bash
-# デフォルト実行（amd64 22.04/24.04: CUDA 12.8 + nvidia-driver-570-open、Jetson: JetPack パス設定）
+# GPU 世代・推奨ドライバ・ハイブリッド構成の事前確認
+./nvidia_setup.sh --detect-gpu
+
+# 自動判定 + バージョン固定ドライバ + CUDA 12.8.1 Toolkit 導入
 ./nvidia_setup.sh
+
+# ドライバのみ再現（CUDA Toolkit なし: 検証機と完全同一のドライバ構成）
+./nvidia_setup.sh --driver-only
+
+# 厳密バージョン固定チェック（指定バージョンが APT に無い場合フォールバックせず失敗）
+./nvidia_setup.sh --strict-pin --dry-run
+
+# GPU 世代を手動指定してドライラン確認
+./nvidia_setup.sh --gpu-gen pascal --dry-run
 
 # プロファイル一覧を表示
 ./nvidia_setup.sh --list-profiles
 
-# RTX 5000 シリーズ向け（CUDA 12.8 + cuDNN 9 + nvidia-driver-570-open）+ PrimaryGPU 設定
+# 既存プロファイル指定（RTX 4000 / 5000 / Ubuntu 24.04 CUDA 12.6 等）
 ./nvidia_setup.sh --profile rtx5000-cuda128 --primary-gpu
-
-# RTX 4000 シリーズ向け（Ubuntu 22.04 検証済みバージョン固定）
 ./nvidia_setup.sh --profile rtx4000-cuda128
-./nvidia_setup.sh --profile rtx4000-cuda122
-
-# Ubuntu 24.04 向け（CUDA 12.6 固定 / または任意バージョン指定）
 ./nvidia_setup.sh --profile cuda126-pinned
-./nvidia_setup.sh --cuda 12.6 --driver nvidia-driver-560-open --cudnn
 
 # 既存 NVIDIA / CUDA パッケージの完全削除のみ実行
 ./nvidia_setup.sh --remove
@@ -87,7 +104,7 @@ OS バージョン（`ubuntu2204` / `ubuntu2404` / `ubuntu2004`）とアーキ�
 ./nvidia_setup.sh --torch --gazebo
 ```
 
-> インストール完了後は再起動し、`nvidia-smi` と `nvcc --version` で動作を確認してください。
+> インストール完了後は再起動し、`nvidia-smi` で動作を確認してください。RTX 50 シリーズ等の最新ハードウェアを Ubuntu 22.04 で使う場合は、必要に応じて `bash modules/system/zabbly_kernel.sh` で新しいカーネルを導入できます。
 
 ## 3. オプションモジュール & ROS / エイリアス
 
@@ -113,4 +130,5 @@ bash modules/ros/setup_aliases.sh   # aliases/ros2.sh, pip.sh, conda.sh を ~/.b
 # システムユーティリティ
 bash modules/system/fix_time.sh                # Windows デュアルブート向け RTC ローカル時刻設定
 bash modules/system/remove_unused_kernels.sh   # 未使用カーネルパッケージ削除
+bash modules/system/zabbly_kernel.sh           # 新世代ハードウェア向け Zabbly カーネル導入（22.04 は 7.3.7-zabbly+ 固定）
 ```
