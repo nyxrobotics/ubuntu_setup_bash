@@ -10,6 +10,7 @@ CORE_MODULES=(
     hstr
     sublimetext
     japanese_input
+    keyboard_layout
     dark_theme
     disable_update
     popup_block
@@ -39,7 +40,7 @@ Options:
 Examples:
   ./ubuntu_setup.sh
   ./ubuntu_setup.sh --skip ricty,consolas
-  ./ubuntu_setup.sh --only ubuntu_tools,japanese_input,dark_theme
+  ./ubuntu_setup.sh --only japanese_input,keyboard_layout
   ./ubuntu_setup.sh --with-apps vscode,smartgit,openssh,docker
 EOF
 }
@@ -142,6 +143,9 @@ for m in "${SELECTED_CORE[@]}"; do
     fi
     log_step "Running core module: ${m}"
     bash "${MODULES_DIR}/core/${m}.sh"
+    if [ "$m" = japanese_input ]; then
+        export UBUNTU_SETUP_JAPANESE_INPUT_DONE=1
+    fi
 done
 
 for app in "${APP_LIST[@]}"; do

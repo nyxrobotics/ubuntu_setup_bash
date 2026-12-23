@@ -6,6 +6,8 @@ Mozc を追加して Ctrl+Space で切り替えられるようにします。既
 変更しません。
 
 Ctrl+SpaceはGNOME側だけに登録し、IBus側の重複した登録を外します。
+内蔵・外付けキーボードの配列を個別に設定する場合は
+[キーボード配列設定](keyboard_layout.md)を実行してください。
 
 Ubuntu 22.04 の標準 Mozc（2.26.4220）は `active_on_launch` に未対応です。
 このモジュールは必要な場合に公式の `jammy-backports` を有効にして新しい

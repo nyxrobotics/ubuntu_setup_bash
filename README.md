@@ -46,6 +46,9 @@ NVIDIA 関連を含まないため、非 GPU 環境や VM でも安全に実行�
 ./ubuntu_setup.sh --with-apps vscode,smartgit,openssh,docker
 ```
 
+通常実行では、接続中のキーボードごとに JIS/US 配列を端末で選びます。
+対話を省く場合は `--skip keyboard_layout` を指定してください。
+
 ### 含まれる基本モジュール（`modules/core/`）
 - `ubuntu_tools`: synaptic, aptitude, htop, git, terminator, gnome-tweaks, gparted, guvcview, gimp、apport 無効化、ロック画面無効化、GDM3 自動ログイン
 - `hstr`: コマンド履歴インクリメンタル検索（22.04/24.04 は公式 universe リポジトリを使用）
