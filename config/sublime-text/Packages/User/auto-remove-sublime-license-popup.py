@@ -60,6 +60,30 @@ class _XClassHint(ctypes.Structure):
     _fields_ = [("res_name", ctypes.c_void_p), ("res_class", ctypes.c_void_p)]
 
 
+class _XClientMessageData(ctypes.Union):
+    _fields_ = [
+        ("b", ctypes.c_char * 20),
+        ("s", ctypes.c_short * 10),
+        ("l", ctypes.c_long * 5),
+    ]
+
+
+class _XClientMessageEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("window", ctypes.c_ulong),
+        ("message_type", ctypes.c_ulong),
+        ("format", ctypes.c_int),
+        ("data", _XClientMessageData),
+    ]
+
+
+CLIENT_MESSAGE = 33
+
+
 IS_VIEWABLE = 2  # IsViewable from X.h
 
 # Xlib calls the process-wide error handler (and exits by default) when a
@@ -164,6 +188,14 @@ class _X11(object):
             xlib.XGetInputFocus.restype = ctypes.c_int
             xlib.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
             xlib.XSync.restype = ctypes.c_int
+            xlib.XSendEvent.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_ulong,
+                ctypes.c_int,
+                ctypes.c_long,
+                ctypes.c_void_p,
+            ]
+            xlib.XSendEvent.restype = ctypes.c_int
             xlib.XGetTransientForHint.argtypes = [
                 ctypes.c_void_p,
                 ctypes.c_ulong,
@@ -203,6 +235,8 @@ class _X11(object):
         self.root = self.xlib.XDefaultRootWindow(dpy)
         self.net_wm_name = self.xlib.XInternAtom(dpy, b"_NET_WM_NAME", 0)
         self.utf8_string = self.xlib.XInternAtom(dpy, b"UTF8_STRING", 0)
+        self.wm_protocols = self.xlib.XInternAtom(dpy, b"WM_PROTOCOLS", 0)
+        self.wm_delete = self.xlib.XInternAtom(dpy, b"WM_DELETE_WINDOW", 0)
         self.escape_keycode = self.xlib.XKeysymToKeycode(dpy, ESCAPE_KEYSYM)
         return True
 
@@ -319,6 +353,20 @@ class _X11(object):
         self.xlib.XUnmapWindow(self.display, wid)
         self.xlib.XSync(self.display, 0)
 
+    def send_delete(self, wid):
+        """Ask the dialog to close via WM_DELETE_WINDOW (no focus needed)."""
+        ev = _XClientMessageEvent()
+        ev.type = CLIENT_MESSAGE
+        ev.send_event = 1
+        ev.display = self.display
+        ev.window = wid
+        ev.message_type = self.wm_protocols
+        ev.format = 32
+        ev.data.l[0] = self.wm_delete
+        ev.data.l[1] = CURRENT_TIME
+        self.xlib.XSendEvent(self.display, wid, 0, 0, ctypes.byref(ev))
+        self.xlib.XSync(self.display, 0)
+
     def focus_window(self, wid):
         self.xlib.XSetInputFocus(self.display, wid, REVERT_TO_PARENT, CURRENT_TIME)
         self.xlib.XSync(self.display, 0)
@@ -349,11 +397,11 @@ def _watcher_loop():
     while True:
         try:
             for wid in x.find_dialogs():
-                # Focus the dialog first and let the X server process the
-                # focus change before sending Escape, otherwise the key event
-                # is delivered to the editor window and the dialog stays put.
-                x.focus_window(wid)
-                x.send_escape()
+                # Hide it first so it never gets painted, then close it via
+                # WM_DELETE_WINDOW. Focusing and sending Escape let the GTK
+                # dialog flash briefly before closing.
+                x.unmap_window(wid)
+                x.send_delete(wid)
         except Exception:
             pass
         time.sleep(POLL_INTERVAL)
