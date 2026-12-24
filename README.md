@@ -134,4 +134,9 @@ bash modules/ros/setup_aliases.sh   # aliases/ros2.sh, pip.sh, conda.sh を ~/.b
 bash modules/system/fix_time.sh                # Windows デュアルブート向け RTC ローカル時刻設定
 bash modules/system/remove_unused_kernels.sh   # 未使用カーネルパッケージ削除
 bash modules/system/zabbly_kernel.sh           # 新世代ハードウェア向け Zabbly カーネル導入（22.04 は 7.3.7-zabbly+ 固定）
+bash modules/system/rtl8812au.sh               # RTL8812AU USB Wi-Fi ドライバ（DKMS）
 ```
+
+`rtl8812au.sh` は `ubuntu_setup.sh` には含まれないため、必要な PC で個別に実行します。
+[aircrack-ng/rtl8812au](https://github.com/aircrack-ng/rtl8812au) の固定コミットに、Ubuntu の 6.8.0-149 以降の 6.8 系カーネル向けパッチを当て、ヘッダーがある全カーネルへ DKMS でインストールします。
+このドライバのビルド失敗でカーネル更新が中断した（`dpkg` がエラーになる）状態も、同じコマンドで復旧できます。
