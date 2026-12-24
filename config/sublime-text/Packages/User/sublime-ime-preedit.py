@@ -47,8 +47,9 @@ def plugin_loaded():
 class SublimeImePreedit(sublime_plugin.EventListener):
     def __init__(self):
         self._started = False
-        self._text = None
+        self._state = None
         self._view = None
+        self._skip_ticks = 0
 
     def on_activated(self, view):
         self._ensure_started()
@@ -57,6 +58,17 @@ class SublimeImePreedit(sublime_plugin.EventListener):
         self._ensure_started()
 
     def on_modified(self, view):
+        self._ensure_started()
+        # A buffer change means text was committed (or edited). Hide the
+        # preedit immediately; the preedit file may still hold the committed
+        # string for a moment, so wait a couple of ticks before redrawing.
+        if self._view is not None and view.id() == self._view.id():
+            self._clear(view)
+        self._state = None
+        self._skip_ticks = 2
+        self._refresh()
+
+    def on_selection_modified(self, view):
         self._ensure_started()
         self._refresh()
 
@@ -74,6 +86,8 @@ class SublimeImePreedit(sublime_plugin.EventListener):
             pass
 
     def _tick(self):
+        if self._skip_ticks > 0:
+            self._skip_ticks -= 1
         try:
             self._refresh()
         except Exception:
@@ -89,22 +103,29 @@ class SublimeImePreedit(sublime_plugin.EventListener):
         if self._view is not None and view_id != self._view.id():
             self._clear(self._view)
             self._view = None
-            self._text = None
-        if view is None or view.is_read_only():
+            self._state = None
+        if view is None or view.is_read_only() or self._skip_ticks > 0:
             return
 
         text = _read_preedit()
-        if text == self._text and view_id == (self._view.id() if self._view else None):
+        if text:
+            sel = view.sel()
+            point = sel[0].b if len(sel) > 0 else 0
+            point = max(0, min(point, view.size()))
+        else:
+            point = -1
+        state = (view_id, text, point)
+        if state == self._state:
             return
         self._view = view
-        self._text = text
+        self._state = state
 
+        # add_phantom() appends; with the same key old phantoms are not
+        # replaced, so erase before drawing the updated preedit.
+        self._clear(view)
         if not text:
-            self._clear(view)
             return
 
-        point = view.sel()[0].b if len(view.sel()) > 0 else 0
-        point = max(0, min(point, view.size()))
         region = sublime.Region(point, point)
         # Match the editor foreground so the preedit stays readable on any
         # color scheme (irrelevant/absent for the default theme).

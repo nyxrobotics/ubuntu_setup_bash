@@ -71,7 +71,8 @@ static const char *preedit_path(void) {
 static void write_preedit(const char *s, int len) {
     char tmp[600];
     const char *path = preedit_path();
-    snprintf(tmp, sizeof tmp, "%s.tmp.%d", path, (int)getpid());
+    static unsigned int seq = 0;
+    snprintf(tmp, sizeof tmp, "%s.tmp.%d.%u", path, (int)getpid(), ++seq);
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd < 0) return;
     int off = 0;
@@ -84,29 +85,45 @@ static void write_preedit(const char *s, int len) {
     if (rename(tmp, path) != 0) unlink(tmp);
 }
 
+static char g_last_preedit[256];
+
+static void refresh_preedit_clear(void) {
+    if (g_last_preedit[0] == '\0') return;
+    g_last_preedit[0] = '\0';
+    write_preedit("", 0);
+}
+
 static void refresh_preedit(GtkIMContext *ctx) {
     typedef void (*GetPreeditFn)(GtkIMContext *, char **, void **, int *);
     static GetPreeditFn get_preedit = NULL;
-    if (!get_preedit) get_preedit = (GetPreeditFn)lib_sym("gtk_im_context_get_preedit_string");
-    if (!get_preedit || !ctx) {
-        write_preedit("", 0);
-        return;
-    }
     char *str = NULL;
     void *attrs = NULL;
     int cursor = 0;
-    get_preedit(ctx, &str, &attrs, &cursor);
-    if (str) {
-        write_preedit(str, (int)strlen(str));
-        free(str);
-    } else {
-        write_preedit("", 0);
+    if (!get_preedit) get_preedit = (GetPreeditFn)lib_sym("gtk_im_context_get_preedit_string");
+    if (get_preedit && ctx) {
+        get_preedit(ctx, &str, &attrs, &cursor);
+        /* Do not free attrs: some versions return a static/singleton. */
     }
-    /* Do not free attrs: some GTK versions return a static/singleton here. */
+    const char *cur = (str && strlen(str) < sizeof g_last_preedit) ? str : "";
+    if (strcmp(g_last_preedit, cur) == 0) {
+        if (str) free(str);
+        return;
+    }
+    snprintf(g_last_preedit, sizeof g_last_preedit, "%s", cur);
+    write_preedit(cur, (int)strlen(cur));
+    if (str) free(str);
 }
 
 static void on_preedit_changed(GtkIMContext *ctx) {
     refresh_preedit(ctx);
+}
+
+static void on_commit(GtkIMContext *ctx, const char *str, void *data) {
+    (void)ctx;
+    (void)str;
+    (void)data;
+    /* Clear the preedit immediately on commit so no ghost text lingers. */
+    refresh_preedit_clear();
 }
 
 static void hook_ctx(GtkIMContext *ctx) {
@@ -118,7 +135,9 @@ static void hook_ctx(GtkIMContext *ctx) {
     hooked_ctxs[hooked_count++] = ctx;
     typedef unsigned long (*ConnFn)(void *, const char *, GCallback, void *, GClosureNotify, GConnectFlags);
     ConnFn conn = (ConnFn)lib_sym("g_signal_connect_data");
-    if (conn) conn(ctx, "preedit-changed", (GCallback)on_preedit_changed, NULL, NULL, 0);
+    if (!conn) return;
+    conn(ctx, "preedit-changed", (GCallback)on_preedit_changed, NULL, NULL, 0);
+    conn(ctx, "commit", (GCallback)on_commit, NULL, NULL, 0);
 }
 
 int gtk_im_context_filter_keypress_hook(GtkIMContext *ctx, void *event) {
@@ -153,7 +172,7 @@ void gtk_im_context_focus_in_hook(GtkIMContext *ctx) {
 void gtk_im_context_focus_out_hook(GtkIMContext *ctx) {
     if (!real_focus_out) real_focus_out = (void (*)(GtkIMContext *))lib_sym("gtk_im_context_focus_out");
     if (real_focus_out) real_focus_out(ctx);
-    write_preedit("", 0);
+    refresh_preedit_clear();
 }
 
 void *dlsym(void *handle, const char *name) {
