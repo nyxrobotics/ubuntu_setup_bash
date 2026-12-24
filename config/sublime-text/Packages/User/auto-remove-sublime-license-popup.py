@@ -164,6 +164,12 @@ class _X11(object):
             xlib.XGetInputFocus.restype = ctypes.c_int
             xlib.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
             xlib.XSync.restype = ctypes.c_int
+            xlib.XGetTransientForHint.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_ulong,
+                ctypes.POINTER(ctypes.c_ulong),
+            ]
+            xlib.XGetTransientForHint.restype = ctypes.c_int
             xlib.XSetErrorHandler.argtypes = [_XErrorHandler]
             xlib.XSetErrorHandler.restype = ctypes.c_void_p
             xlib.XSetErrorHandler(_IGNORE_X_ERROR)
@@ -251,7 +257,13 @@ class _X11(object):
         return False
 
     def find_dialogs(self):
-        """Return X window ids of titleless, visible Sublime dialogs."""
+        """Return X window ids of the license popup dialogs.
+
+        The unregistered license popup is a titleless modal dialog with no
+        WM_TRANSIENT_FOR parent. Sublime's own confirmation dialogs (Save
+        changes?, etc.) also have no title, but they do set WM_TRANSIENT_FOR,
+        so skip those.
+        """
         found = []
         if not self.ensure_display():
             return found
@@ -285,6 +297,8 @@ class _X11(object):
                         continue
                     if self._has_title(wid):
                         continue
+                    if self._has_transient(wid):
+                        continue
                     found.append(wid)
             finally:
                 if children:
@@ -292,6 +306,13 @@ class _X11(object):
         except Exception:
             found = []
         return found
+
+    def _has_transient(self, wid):
+        parent = ctypes.c_ulong()
+        return bool(
+            self.xlib.XGetTransientForHint(self.display, wid, ctypes.byref(parent))
+            and parent.value
+        )
 
     def unmap_window(self, wid):
         """Hide the dialog immediately (before GTK paints it)."""
